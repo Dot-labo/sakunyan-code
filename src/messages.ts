@@ -26,6 +26,7 @@ export const messages = {
     workingIcon: "🐈",
     waiting: "質問を入力してね（Ctrl+Cを2回で終了）",
     thinking: "考え中…",
+    hiddenThinkingLabel: "思考中…",
     checkingFiles: "ファイルを確認中…",
     runningCommand: "コマンドを実行中…",
     modeTitle: "応答モードを選んでね",

@@ -31,5 +31,7 @@ export function createGlobalSettings(agentDir: string): SettingsManager {
   });
   const errors = settings.drainErrors();
   if (errors.length) throw new Error(`Could not load global settings (${path}): ${errors.map(({ error }) => error.message).join("; ")}`);
+  // 保存済みの設定や再読み込みにかかわらず、画面は思考をたたんで開始する。
+  settings.getHideThinkingBlock = () => true;
   return settings;
 }
