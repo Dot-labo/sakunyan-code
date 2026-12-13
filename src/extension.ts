@@ -1,4 +1,4 @@
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -378,7 +378,15 @@ function readFooterState(
 // APIキーの設定が済むまでは、設定に集中できるように出さない。
 const startupTip = selectTip(getTipOS());
 
-export function sakunyanExtension(pi: ExtensionAPI): void {
+async function previousSessionTime(ctx: ExtensionContext): Promise<Date | undefined> {
+  const manager = ctx.sessionManager;
+  const currentId = manager.getSessionId();
+  // pi は作業フォルダで絞り込み、更新日時の新しい順で返す。
+  const sessions = await SessionManager.list(ctx.cwd, manager.getSessionDir());
+  return sessions.find(session => session.id !== currentId)?.modified;
+}
+
+export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false): void {
   let currentMode = getDefaultMode();
   // ctxはイベントごとに別オブジェクトなので、表示の寿命は拡張のセッションで管理する。
   let keyStatusDisplay: KeyStatusDisplay | undefined;
@@ -460,14 +468,25 @@ export function sakunyanExtension(pi: ExtensionAPI): void {
       }
     };
     const home = homedir();
-    ctx.ui.setHeader((_tui, theme) => ({
-      render: (width?: number) => formatHeaderLines(
-        { cwd: ctx.cwd, home, runtimeOS: formatRuntimeOS(runtimeOS), ready: isReady(), tip },
-        theme,
-        width,
-      ),
-      invalidate() {},
-    }));
+    // 履歴の読み込みで接続確認や初回描画を待たせない。
+    const previous = checkPreviousSession && event.reason === "startup"
+      ? previousSessionTime(ctx).catch(() => undefined) : undefined;
+    ctx.ui.setHeader((tui, theme) => {
+      let previousSession: Date | undefined;
+      void previous?.then(time => {
+        if (!time || !isCurrent()) return;
+        previousSession = time;
+        tui.requestRender();
+      });
+      return {
+        render: (width?: number) => formatHeaderLines(
+          { cwd: ctx.cwd, home, runtimeOS: formatRuntimeOS(runtimeOS), ready: isReady(), tip, previousSession },
+          theme,
+          width,
+        ),
+        invalidate() {},
+      };
+    });
     ctx.ui.setFooter?.((_tui, theme, footerData) => ({
       render: (width: number) => formatFooterLines({
         ...readFooterState(ctx, footerData, isReady()),

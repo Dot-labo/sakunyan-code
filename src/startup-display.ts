@@ -28,17 +28,22 @@ export type HeaderState = {
   /** APIキーの設定（接続確認）が済んだか。済むまでは、ヒントなどを出さない。 */
   ready: boolean;
   tip: SakunyanTip | undefined;
+  previousSession?: Date | undefined;
 };
 
 export function formatHeaderLines(state: HeaderState, theme: DisplayTheme, width?: number): string[] {
   // 幅を超える行があるとTUIが異常終了するため、ロゴなどは幅で切り詰め、ヒントは折り返す。
   const fit = (line: string) => (width !== undefined && width > 0 ? truncateToWidth(line, width, "") : line);
   const tip = state.ready ? state.tip : undefined;
+  const previous = state.ready ? state.previousSession : undefined;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = previous && `${previous.getMonth() + 1}/${previous.getDate()} ${pad(previous.getHours())}:${pad(previous.getMinutes())}`;
   const homeNotice = state.ready && isHomeDirectory(state.cwd, state.home);
   return [
     ...messages.ui.logo.map((line: string) => fit(theme.fg("accent", line))),
     fit(theme.fg("success", theme.bold(messages.ui.header))),
     fit(`${theme.fg("muted", messages.ui.workingDirectory)} ${theme.fg("accent", `📁 ${state.cwd}`)}`),
+    ...(time ? wrapLines(theme.fg("warning", theme.bold(messages.ui.previousSession(time))), width) : []),
     ...(homeNotice ? wrapLines(theme.fg("warning", messages.ui.homeDirectoryNotice), width) : []),
     fit(`${theme.fg("muted", messages.ui.runtimeOS)} ${theme.fg("accent", state.runtimeOS)}`),
     // ヒントは前後を1行あけて、目に入りやすくする。

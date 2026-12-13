@@ -21,6 +21,7 @@ const PI_MEMORY_PACKAGE_DIR = dirname(createRequire(import.meta.url).resolve("pi
 
 /** Use pi's SDK injection points, not main's unconditional project discovery. */
 export async function createSakunyanRuntime(args: Args, sessionManager: SessionManager) {
+  const checkPreviousSession = !args.noSession && !args.continue && !args.session && !args.fork;
   const agentDir = getAgentDir();
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     // Resource discovery uses an empty, permanently untrusted settings backend.
@@ -34,7 +35,7 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
         noThemes: true, noContextFiles: true, systemPrompt: "", appendSystemPrompt: [],
         additionalExtensionPaths: [PI_MEMORY_PACKAGE_DIR],
         extensionFactories: [
-          { name: "sakunyan", factory: sakunyanExtension, hidden: true },
+          { name: "sakunyan", factory: pi => sakunyanExtension(pi, checkPreviousSession), hidden: true },
           { name: "conversation", factory: conversationExtension, hidden: true },
           { name: "project-policy", factory: projectPolicyExtension, hidden: true },
         ],

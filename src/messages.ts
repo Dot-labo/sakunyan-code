@@ -20,6 +20,7 @@ export const messages = {
     preparing: "🐾 設定と画面を準備中…",
     header: `sakunyan code (v${SAKUNYAN_VERSION})へようこそ！`,
     workingDirectory: "作業フォルダ：",
+    previousSession: (time: string) => `💬 このフォルダには前の会話があるよ(${time})。続けるなら「/resume」と入力してね。`,
     homeDirectoryNotice: "🏠 ホームのフォルダで起動したよ。作業用のフォルダを作って、そこで起動すると安心だよ。",
     runtimeOS: "ユーザーの環境：",
     idleIcon: "🐱",
