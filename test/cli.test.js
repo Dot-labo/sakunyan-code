@@ -257,12 +257,35 @@ test("応答モードを選択し、次のターンへプロンプトを適用�
   assert.match(afterRestart.systemPrompt, new RegExp(`利用者の実行環境は${getRuntimeOS()}です`));
   assert.ok(afterRestart.systemPrompt.includes(getDefaultMode().prompt));
   assert.match(statuses.at(-1), /アドバイスモード/);
+
+  const socratic = SAKUNYAN_MODES.find(({ id }) => id === "socratic");
+  assert.deepEqual(socratic.tools, tutorMode.tools);
+  context.ui.custom = async (factory) => {
+    let result;
+    const component = factory({ requestRender() {} }, theme, {}, (value) => (result = value));
+    component.handleInput("\u001b[B");
+    component.handleInput("\u001b[B");
+    const screen = component.render(80).join("\n");
+    assert.match(screen, /→ ソクラテスモード/);
+    assert.ok(screen.includes(socratic.description));
+    assert.ok(screen.includes(socratic.notice));
+    component.handleInput("\n");
+    return result;
+  };
+  await commands.get("mode").handler("", context);
+  assert.match(statuses.at(-1), /ソクラテスモード/);
+  assert.equal(notifications.at(-1), messages.ui.modeChanged(socratic.name));
+  assert.deepEqual(appliedTools.at(-1), socratic.tools);
+  const socraticApplied = await handlers.get("before_agent_start")({ systemPrompt: "BASE_PROMPT" }, context);
+  assert.ok(socraticApplied.systemPrompt.startsWith(`BASE_PROMPT\n\n${socratic.prompt}\n\n`));
+  assert.ok(socraticApplied.systemPrompt.includes(MEMORY_POLICY_PROMPT));
+
 });
 
 test("チューターモードは読み取りだけで、手がかりを4段で出す指示を持つ", () => {
-  // 選べるモードは、アドバイスとチューターの2つだけ。
-  assert.deepEqual(SAKUNYAN_MODES.map(({ id }) => id), ["advisor", "tutor"]);
-  assert.deepEqual(SAKUNYAN_MODES.map(({ name }) => name), ["アドバイスモード", "チューターモード"]);
+  // 既存の順序を保って、ソクラテスモードを3つめに追加する。
+  assert.deepEqual(SAKUNYAN_MODES.map(({ id }) => id), ["advisor", "tutor", "socratic"]);
+  assert.deepEqual(SAKUNYAN_MODES.map(({ name }) => name), ["アドバイスモード", "チューターモード", "ソクラテスモード"]);
   assert.equal(DEFAULT_MODE_ID, "advisor");
 
   const tutor = SAKUNYAN_MODES.find(({ id }) => id === "tutor");
@@ -339,12 +362,12 @@ test("アドバイスモードの定義は変わらず、大阪弁モードは�
       },
     },
   });
-  assert.equal(screens.length, 3);
-  assert.equal(screens[0], screens[2]);
+  assert.equal(screens.length, 4);
+  assert.equal(screens[0], screens[3]);
   for (const screen of screens) {
     assert.doesNotMatch(screen, /大阪弁|サンプル|動作確認用/);
-    // 候補は2行だけ。
-    assert.equal(screen.split("\n").filter((line) => /^[→ ] .+モード$/.test(line)).length, 2);
+    // 候補は3行。
+    assert.equal(screen.split("\n").filter((line) => /^[→ ] .+モード$/.test(line)).length, 3);
   }
   assert.match(screens[0], /→ アドバイスモード\n  チューターモード/);
   assert.match(screens[1], /  アドバイスモード\n→ チューターモード/);
