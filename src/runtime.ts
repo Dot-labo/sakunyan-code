@@ -8,6 +8,7 @@ import {
   runPrintMode, runRpcMode, SessionManager, SettingsManager, VERSION,
   type Args, type CreateAgentSessionRuntimeFactory, type PrintModeOptions, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { configureCompaction, conversationExtension } from "./conversation.js";
 import { sakunyanExtension } from "./extension.js";
 import { createGlobalSettings } from "./global-settings.js";
 import { MODEL_ID, MODEL_PROVIDER } from "./model-config.js";
@@ -34,6 +35,7 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
         additionalExtensionPaths: [PI_MEMORY_PACKAGE_DIR],
         extensionFactories: [
           { name: "sakunyan", factory: sakunyanExtension, hidden: true },
+          { name: "conversation", factory: conversationExtension, hidden: true },
           { name: "project-policy", factory: projectPolicyExtension, hidden: true },
         ],
       },
@@ -70,6 +72,7 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
       ...(args.thinking ? { thinkingLevel: args.thinking } : {}),
       tools: [...getDefaultMode().tools],
     });
+    configureCompaction(settingsManager, () => created.session.model?.contextWindow ?? 0);
     return { ...created, services, diagnostics: services.diagnostics };
   };
   return createAgentSessionRuntime(createRuntime, { cwd: sessionManager.getCwd(), agentDir, sessionManager });
