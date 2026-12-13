@@ -431,6 +431,7 @@ export function sakunyanExtension(pi: ExtensionAPI): void {
     keyStatusDisplay?.dispose();
     keyStatusDisplay = undefined;
     if (ctx.mode !== "tui") return;
+    ctx.ui.setHiddenThinkingLabel?.(messages.ui.hiddenThinkingLabel);
     const tip = event.reason === "startup" ? startupTip : undefined;
 
     currentMode = getDefaultMode();

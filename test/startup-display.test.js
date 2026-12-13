@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent";
+import { createGlobalSettings } from "../dist/global-settings.js";
 import { test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { sakunyanExtension } from "../dist/extension.js";
@@ -160,6 +165,7 @@ function startSession({ apiKey, probeOk, cwd = "/project", entries = [] }) {
       setFooter: (factory) => (screen.footer = factory({ requestRender() {} }, theme, footerData)),
       setStatus: (key, text) => statuses.set(key, text),
       setWidget: (key, lines) => screen.widgets.set(key, lines),
+      setHiddenThinkingLabel: label => { screen.hiddenThinkingLabel = label; },
       setWorkingMessage() {},
       notify() {},
       custom: async (factory) => {
@@ -257,4 +263,32 @@ test("設定後のモデル名と思考段階は、会話の前後と段階・�
     assert.match(session.render().footer[1], /plain-model$/);
     assert.doesNotMatch(session.render().footer[1], / • |\(auto\)|\$|↑|↓/);
   }
+}));
+
+test("思考は保存設定がオフでも「思考中…」の1行にたたみ、返答は表示する", t => withFetch(registry, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sakunyan-display-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(createGlobalSettings(dir).getHideThinkingBlock(), true);
+  const path = join(dir, "settings.json");
+  const saved = JSON.stringify({ hideThinkingBlock: false });
+  writeFileSync(path, saved);
+  const settings = createGlobalSettings(dir);
+  assert.equal(settings.getHideThinkingBlock(), true);
+  assert.equal(readFileSync(path, "utf8"), saved);
+
+  const session = startSession({ apiKey: "fake", probeOk: true });
+  await session.run();
+  assert.equal(session.screen.hiddenThinkingLabel, "思考中…");
+  initTheme("dark", false);
+  const component = new AssistantMessageComponent({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "非表示の思考1" },
+      { type: "thinking", thinking: "非表示の思考2" },
+      { type: "text", text: "返答です" },
+    ],
+    stopReason: "stop",
+  }, settings.getHideThinkingBlock(), undefined, session.screen.hiddenThinkingLabel);
+  const lines = component.render(80).map(line => stripVTControlCharacters(line).trim());
+  assert.deepEqual(lines.filter(Boolean), ["思考中…", "返答です"]);
 }));
