@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { AssistantMessageComponent, initTheme } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createGlobalSettings } from "../dist/global-settings.js";
 import { test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -56,6 +56,25 @@ test("APIキーの設定が済むまでは、ヘッダーにヒントとホー�
 
   const project = formatHeaderLines({ ...base, cwd: "/home/student/my-project", ready: true }, theme, 100).join("\n");
   assert.doesNotMatch(project, /ホームのフォルダで起動したよ/);
+});
+
+test("前の会話の案内は設定後だけ作業フォルダの直下に太字と色で出し、狭い画面では折り返す", () => {
+  const base = { cwd: "/project", home: "/home", runtimeOS: "Linux", ready: true };
+  const state = { ...base, previousSession: new Date(2026, 2, 4, 8, 5) };
+  const notice = "💬 このフォルダには前の会話があるよ(3/4 08:05)。続けるなら「/resume」と入力してね。";
+  const styled = { fg: (color, text) => `${color}[${text}]`, bold: text => `*${text}*` };
+  const lines = formatHeaderLines(state, styled, 120);
+  const index = lines.findIndex(line => line.includes("作業フォルダ"));
+  assert.equal(lines[index + 1], `customMessageLabel[*${notice}*]`);
+  assert.match(lines[index + 2], /ユーザーの環境/);
+  for (const hidden of [base, { ...state, ready: false }]) {
+    assert.doesNotMatch(formatHeaderLines(hidden, theme, 100).join(""), /前の会話|resume/);
+  }
+  for (const width of [20, 40, 80]) {
+    const narrow = formatHeaderLines(state, theme, width);
+    for (const line of narrow) assert.ok(visibleWidth(line) <= width, line);
+    assert.ok(narrow.join("").includes("/resume"));
+  }
 });
 
 test("ホームのフォルダかどうかを、末尾の区切りやWindowsの大文字・小文字に左右されずに判定する", () => {
@@ -123,7 +142,7 @@ test("フッターは設定が済むまで出さず、会話の量は会話が�
   }
 });
 
-function startSession({ apiKey, probeOk, cwd = "/project", entries = [] }) {
+function startSession({ apiKey, probeOk, cwd = "/project", entries = [], sessionManager }) {
   let thinkingLevel = "high";
   const handlers = new Map();
   sakunyanExtension({
@@ -131,7 +150,7 @@ function startSession({ apiKey, probeOk, cwd = "/project", entries = [] }) {
     registerCommand() {},
     setActiveTools() {},
     getThinkingLevel: () => thinkingLevel,
-  });
+  }, Boolean(sessionManager));
   const screen = { header: undefined, footer: undefined, widgets: new Map(), duringKeyInput: undefined };
   const statuses = new Map();
   const footerData = { getExtensionStatuses: () => statuses, getGitBranch: () => null };
@@ -146,7 +165,7 @@ function startSession({ apiKey, probeOk, cwd = "/project", entries = [] }) {
     hasUI: true,
     cwd,
     isIdle: () => true,
-    sessionManager: { getEntries: () => entries },
+    sessionManager: { getEntries: () => entries, ...sessionManager },
     getContextUsage: () => ({ tokens: 4000, contextWindow: 1_000_000, percent: 0.4 }),
     model: { id: "deepseek/deepseek-v4-flash", contextWindow: 1_000_000, reasoning: true },
     modelRegistry: {
@@ -161,7 +180,7 @@ function startSession({ apiKey, probeOk, cwd = "/project", entries = [] }) {
     },
     ui: {
       theme,
-      setHeader: (factory) => (screen.header = factory({}, theme)),
+      setHeader: (factory) => (screen.header = factory({ requestRender() {} }, theme)),
       setFooter: (factory) => (screen.footer = factory({ requestRender() {} }, theme, footerData)),
       setStatus: (key, text) => statuses.set(key, text),
       setWidget: (key, lines) => screen.widgets.set(key, lines),
@@ -196,6 +215,21 @@ const registry = async (url) => String(url).includes("registry.npmjs.org")
   ? { ok: true, json: async () => ({ version: "99.0.0" }) }
   // 接続先のサーバーまでは届く（APIキーの問題）。
   : { ok: false, status: 401, json: async () => ({}) };
+
+test("起動中のセッションを除いた最新の会話を同じ保存先から一度だけ探す", t => withFetch(registry, async () => {
+  const list = t.mock.method(SessionManager, "list", async () => [
+    { id: "current", modified: new Date(2026, 11, 13) },
+    { id: "previous", modified: new Date(2026, 11, 12, 18, 5) },
+    { id: "older", modified: new Date(2026, 11, 11) },
+  ]);
+  const session = startSession({
+    apiKey: "test", probeOk: true,
+    sessionManager: { getSessionDir: () => "/sessions", getSessionId: () => "current" },
+  });
+  await session.run();
+  assert.match(session.render().header, /前の会話があるよ\(12\/12 18:05\)/);
+  assert.deepEqual(list.mock.calls.map(call => call.arguments), [["/project", "/sessions"]]);
+}));
 
 test("初めて（APIキーなし）の画面は、ロゴとAPIキーの設定だけを出し、エラーに見せない", () => withFetch(registry, async () => {
   const session = startSession({ apiKey: undefined, probeOk: false });
