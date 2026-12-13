@@ -65,7 +65,7 @@ test("前の会話の案内は設定後だけ作業フォルダの直下に太�
   const styled = { fg: (color, text) => `${color}[${text}]`, bold: text => `*${text}*` };
   const lines = formatHeaderLines(state, styled, 120);
   const index = lines.findIndex(line => line.includes("作業フォルダ"));
-  assert.equal(lines[index + 1], `warning[*${notice}*]`);
+  assert.equal(lines[index + 1], `customMessageLabel[*${notice}*]`);
   assert.match(lines[index + 2], /ユーザーの環境/);
   for (const hidden of [base, { ...state, ready: false }]) {
     assert.doesNotMatch(formatHeaderLines(hidden, theme, 100).join(""), /前の会話|resume/);

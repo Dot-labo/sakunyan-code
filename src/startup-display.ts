@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { messages } from "./messages.js";
 import { formatTipLines, type SakunyanTip } from "./tips.js";
 
-type Color = "accent" | "success" | "muted" | "dim" | "warning" | "error" | "text";
+type Color = "accent" | "success" | "muted" | "dim" | "warning" | "customMessageLabel" | "error" | "text";
 export type DisplayTheme = {
   fg(color: Color, text: string): string;
   bold(text: string): string;
@@ -43,7 +43,7 @@ export function formatHeaderLines(state: HeaderState, theme: DisplayTheme, width
     ...messages.ui.logo.map((line: string) => fit(theme.fg("accent", line))),
     fit(theme.fg("success", theme.bold(messages.ui.header))),
     fit(`${theme.fg("muted", messages.ui.workingDirectory)} ${theme.fg("accent", `📁 ${state.cwd}`)}`),
-    ...(time ? wrapLines(theme.fg("warning", theme.bold(messages.ui.previousSession(time))), width) : []),
+    ...(time ? wrapLines(theme.fg("customMessageLabel", theme.bold(messages.ui.previousSession(time))), width) : []),
     ...(homeNotice ? wrapLines(theme.fg("warning", messages.ui.homeDirectoryNotice), width) : []),
     fit(`${theme.fg("muted", messages.ui.runtimeOS)} ${theme.fg("accent", state.runtimeOS)}`),
     // ヒントは前後を1行あけて、目に入りやすくする。
