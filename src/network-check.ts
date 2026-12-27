@@ -13,11 +13,13 @@ export async function canReachServer(
   serverUrl: string | undefined,
   fetcher: ServerFetcher = fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   try {
+    const timeout = AbortSignal.timeout(timeoutMs);
     await fetcher(serverUrl?.trim() || DEFAULT_SERVER_URL, {
       method: "GET",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     return true;
   } catch {

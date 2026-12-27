@@ -25,6 +25,7 @@ export const SAKUNYAN_TIPS: readonly SakunyanTip[] = [
   { text: "終わるときは「/quit」と入力してね。入力欄が空なら Ctrl+D でも終了できるよ。" },
 
   // APIキー
+  { text: "「/key」と入力すると、会話を続けたままAPIキーを新しいものに替えられるよ。" },
   { text: "API キーは、ドットラボの生徒ならドットラボポータルで1日に1回発行できるよ。お金はかからないよ。" },
 
   // 入力欄の便利な使い方

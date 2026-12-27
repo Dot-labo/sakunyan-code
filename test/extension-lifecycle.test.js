@@ -60,6 +60,7 @@ test("pending key-status fetch must not use stale pi ctx after session shutdown/
 });
 
 for (const [scenario, name, requiredPhases] of [
+  ["startup-new", "/new during the startup probe stops progress and ignores the late result", []],
   ["turn-end", "turn_end with a new ctx fetches and renders the updated key balance", ["old-fetch-pending", "turn-end-refreshed"]],
   ["timer-shutdown", "shutdown clears the 60s key-status interval and queued callbacks do nothing", ["refresh-timer-cleared", "disposed-timer-fired"]],
   ["pending-auth", "authentication resolving after shutdown does not start an old key-status fetch", ["old-auth-pending", "session-shutdown-emitted", "old-runner-invalidated", "releasing-old-auth"]],

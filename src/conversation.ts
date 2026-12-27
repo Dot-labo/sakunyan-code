@@ -1,6 +1,6 @@
 import {
   DEFAULT_COMPACTION_SETTINGS,
-  type ContextEvent, type ExtensionAPI, type SettingsManager,
+  type ModelRuntime, type ContextEvent, type ExtensionAPI, type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
 /** pi は contextWindow - reserveTokens を超えると要約する。設定ファイルには書き戻さない。 */
@@ -44,4 +44,18 @@ export function conversationExtension(pi: ExtensionAPI) {
     preparation.messagesToSummarize = omitThinking(preparation.messagesToSummarize);
     preparation.turnPrefixMessages = omitThinking(preparation.turnPrefixMessages);
   });
+}
+
+// 通常の会話・要約・接続確認のどれでも、送信時のモデルと依頼の小さい方を守る。
+export function replyLimit(model: { maxTokens: number }, options?: { maxTokens?: number }) {
+  return Math.min(32_768, model.maxTokens, options?.maxTokens ?? Infinity);
+}
+
+export function limitReplies(runtime: ModelRuntime) {
+  const stream = runtime.stream.bind(runtime);
+  const simple = runtime.streamSimple.bind(runtime);
+  runtime.stream = (model, context, options) =>
+    stream(model, context, Object.assign({}, options, { maxTokens: replyLimit(model, options) }));
+  runtime.streamSimple = (model, context, options) =>
+    simple(model, context, { ...options, maxTokens: replyLimit(model, options) });
 }

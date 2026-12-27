@@ -39,16 +39,17 @@ async function hasSavedApiKey(ctx: ExtensionContext): Promise<boolean> {
   }
 }
 
-// 接続確認に失敗したとき、APIキーの問題か、インターネットの問題かを分けて知らせる。
-// APIキーがまだ無いのは、初めて使うときのふつうの状態なので、エラーに見えない言い方で設定を案内する。
-// サーバーまで通信が届かないときは、APIキーを入れ直しても直らないので、次にやることを出す。
-async function showProbeFailure(ctx: ExtensionContext): Promise<void> {
-  const serverUrl = ctx.modelRegistry.find(MODEL_PROVIDER, MODEL_ID)?.baseUrl;
-  if (await canReachServer(serverUrl)) {
-    if (await hasSavedApiKey(ctx)) showSetupMessage(ctx, messages.setup.keyNotWorking, "warning");
-    else showSetupMessage(ctx, messages.setup.needKey, "accent");
-    return;
-  }
+function insufficient(error = "") {
+  return /^402\b/.test(error) || (/^403\b/.test(error) && error.includes("Key limit exceeded"));
+}
+
+// /new や再読み込み後は、pi の ctx のプロパティを読むだけでも例外になる。
+function active(ctx: ExtensionContext, signal: AbortSignal) {
+  if (signal.aborted) return false;
+  try { return Boolean(ctx.ui); } catch { return false; }
+}
+
+function showNetworkSteps(ctx: ExtensionContext) {
   ctx.ui.setWidget(
     "sakunyan-setup",
     [
@@ -59,47 +60,88 @@ async function showProbeFailure(ctx: ExtensionContext): Promise<void> {
   );
 }
 
-async function canUseModel(ctx: ExtensionContext): Promise<boolean> {
+async function probe(ctx: ExtensionContext, signal: AbortSignal, apiKey?: string, replacing = false) {
   const model = ctx.modelRegistry.find(MODEL_PROVIDER, MODEL_ID);
-  if (!model) return false;
-
   let frame = 0;
-  const showProgress = () => {
+  const progress = () => {
+    if (!active(ctx, signal)) return clearInterval(spinner);
     showSetupMessage(ctx, `${messages.setup.checking} ${spinnerFrames[frame]}`);
     frame = (frame + 1) % spinnerFrames.length;
   };
-  showProgress();
-  const spinner = setInterval(showProgress, 120);
-
+  const spinner = setInterval(progress, 120);
+  progress();
+  let error: string | undefined;
   try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (!active(ctx, signal)) return false;
+    if (!model) {
+      showSetupMessage(ctx, messages.setup.invalidKey, "warning");
+      return false;
+    }
     const response = await ctx.modelRegistry.complete(model, {
       messages: [{ role: "user", content: [{ type: "text", text: probeMessage }], timestamp: Date.now() }],
-    }, { signal: AbortSignal.timeout(probeTimeoutMs) });
-    return response.stopReason !== "error" && response.stopReason !== "aborted";
+    }, {
+      ...(apiKey ? { apiKey } : {}), maxTokens: 1024,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(probeTimeoutMs)]),
+    });
+    if (response.stopReason !== "error" && response.stopReason !== "aborted") return true;
+    error = response.errorMessage;
   } catch {
-    return false;
+    // 通信できなかった場合も、下でサーバーへの到達を確認する。
   } finally {
     clearInterval(spinner);
   }
+  if (!active(ctx, signal)) return false;
+  if (insufficient(error)) {
+    showSetupMessage(ctx, messages.setup.insufficientKey, "warning");
+    return false;
+  }
+  const reached = await canReachServer(model?.baseUrl, fetch, undefined, signal);
+  if (!active(ctx, signal)) return false;
+  if (!reached) {
+    if (replacing) showSetupMessage(ctx, messages.setup.networkUnreachable, "warning");
+    else showNetworkSteps(ctx);
+  } else if (apiKey) {
+    showSetupMessage(ctx, messages.setup.invalidKey, "warning");
+  } else {
+    const saved = await hasSavedApiKey(ctx);
+    if (!active(ctx, signal)) return false;
+    if (saved) showSetupMessage(ctx, messages.setup.keyNotWorking, "warning");
+    else showSetupMessage(ctx, messages.setup.needKey);
+  }
+  return false;
 }
 
-function requestApiKey(ctx: ExtensionContext): Promise<string | undefined> {
+function requestApiKey(ctx: ExtensionContext, replacing: boolean, session: AbortSignal): Promise<string | undefined> {
   return ctx.ui.custom((_tui, theme, _keybindings, done) => {
     let value = "";
+    let checking: AbortController | undefined;
+    const prompt = replacing ? messages.setup.changePrompt : messages.setup.inputPrompt;
+    const compact = replacing ? messages.setup.changePromptCompact : messages.setup.inputPromptCompact;
 
     return {
       render: (width: number) => [
         // 取り方のURLが切れないように、幅に合わせて折り返す。
         ...messages.setup.keySources.flatMap((line) => wrapTextWithAnsi(theme.fg("text", line), Math.max(1, width))
           .map((wrapped) => truncateToWidth(wrapped, width, ""))),
-        truncateToWidth(theme.fg("accent", `${width < 60 ? messages.setup.inputPromptCompact : messages.setup.inputPrompt} ${value}`), width, ""),
+        truncateToWidth(theme.fg("accent", `${width < 60 ? compact : prompt} ${"•".repeat(value.length)}`), width, ""),
       ],
-      handleInput(data: string) {
+      async handleInput(data: string) {
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+          checking?.abort();
           done(undefined);
+        } else if (checking) {
+          return; // 確認中は通常の入力欄に戻さず、コマンドも受け付けない。
         } else if (matchesKey(data, "enter")) {
-          done(value || undefined);
+          const key = value.trim();
+          if (!key) return;
+          checking = new AbortController();
+          const signal = AbortSignal.any([session, checking.signal]);
+          const ok = await probe(ctx, signal, key, replacing);
+          if (!active(ctx, signal)) return;
+          if (ok) return done(key);
+          checking = undefined;
+          value = "";
         } else if (matchesKey(data, "backspace")) {
           value = value.slice(0, -1);
         } else if (data.startsWith("\u001b[200~") && data.endsWith("\u001b[201~")) {
@@ -172,44 +214,20 @@ export function saveApiKey(apiKey: string, authPath = join(getAgentDir(), "auth.
   }
 }
 
-async function setupModel(ctx: ExtensionContext, onKeyRequired: () => void = () => {}): Promise<boolean> {
-  ctx.ui.setWorkingMessage(messages.setup.checking);
-  if (await canUseModel(ctx)) {
-    showSetupMessage(ctx, messages.setup.checkingOk, "success");
-    return true;
-  }
+type ActivateKey = (key: string) => Promise<void>;
 
-  onKeyRequired();
-  await showProbeFailure(ctx);
-  ctx.ui.setWorkingMessage(messages.setup.needKey);
-
-  while (true) {
-    const apiKey = await requestApiKey(ctx);
-    if (!apiKey) {
-      ctx.ui.notify(messages.setup.cancelled, "warning");
-      ctx.shutdown();
-      return false;
-    }
-
+async function enterKey(ctx: ExtensionContext, replacing: boolean, activate: ActivateKey, signal: AbortSignal): Promise<boolean> {
+  while (active(ctx, signal)) {
+    const apiKey = await requestApiKey(ctx, replacing, signal);
+    if (!apiKey || !active(ctx, signal)) return false;
     if (!saveApiKey(apiKey)) {
-      ctx.ui.notify("APIキーを保存できなかったため、もう一度入力してね。", "error");
+      showSetupMessage(ctx, messages.setup.saveFailed, "error");
       continue;
     }
-    ctx.modelRegistry.registerProvider(MODEL_PROVIDER, { apiKey });
-    try {
-      await ctx.modelRegistry.refresh({ allowNetwork: false, providers: [MODEL_PROVIDER] });
-    } catch {
-      // 再確認で接続エラーとして扱う。
-    }
-    ctx.ui.setWorkingMessage(messages.setup.retrying);
-    if (await canUseModel(ctx)) {
-      showSetupMessage(ctx, messages.setup.checkingOk, "success");
-      return true;
-    }
-    await showProbeFailure(ctx);
-    ctx.ui.setWorkingMessage(messages.setup.invalidKey);
-    ctx.ui.notify(messages.setup.invalidKey, "warning");
+    await activate(apiKey);
+    return true;
   }
+  return false;
 }
 
 export function formatExpiryValue(status: ExpiryStatus): string {
@@ -386,12 +404,12 @@ async function previousSessionTime(ctx: ExtensionContext): Promise<Date | undefi
   return sessions.find(session => session.id !== currentId)?.modified;
 }
 
-export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false): void {
+export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false, activateKey?: ActivateKey): void {
   let currentMode = getDefaultMode();
   // ctxはイベントごとに別オブジェクトなので、表示の寿命は拡張のセッションで管理する。
   let keyStatusDisplay: KeyStatusDisplay | undefined;
   // 起動・/new などで始まった、いまの画面。終わった画面の非同期の処理が、表示を書きかえないようにする。
-  let currentSession: object | undefined;
+  let currentSession: AbortController | undefined;
   const runtimeOS = getRuntimeOS();
   let activity: {
     color: "accent" | "success";
@@ -415,6 +433,34 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
     activity = { color, icon, text };
     renderStatus(ctx);
   };
+
+  const activate = (ctx: ExtensionContext): ActivateKey => activateKey ?? (async apiKey => {
+    ctx.modelRegistry.registerProvider(MODEL_PROVIDER, { apiKey });
+    await ctx.modelRegistry.refresh({ allowNetwork: false, providers: [MODEL_PROVIDER] });
+  });
+
+  let replacing = false;
+  let keyGeneration = 0;
+  let turnGeneration = 0;
+  pi.registerCommand("key", {
+    description: messages.setup.changeKey,
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui" || replacing || !currentSession) return;
+      const { signal } = currentSession;
+      replacing = true;
+      keyStatusDisplay?.dispose();
+      try {
+        if (await enterKey(ctx, true, activate(ctx), signal) && active(ctx, signal)) {
+          keyGeneration++;
+          ctx.ui.setWidget("sakunyan-key-help", undefined);
+          ctx.ui.notify(messages.setup.changed, "info");
+        }
+      } finally {
+        replacing = false;
+        if (active(ctx, signal)) keyStatusDisplay = installKeyStatusDisplay(ctx);
+      }
+    },
+  });
 
   pi.registerCommand("mode", {
     description: "応答モードを切り替える",
@@ -449,9 +495,10 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
     // APIキーの設定が済むまでは、ヒント・更新のお知らせ・会話の量などを出さない。
     // 保存したキーがあれば、接続確認を待つ間に読めるように、はじめから出す。
     // キーが使えず入力画面になったら、設定に集中できるように、いったん隠す。
-    const session = {};
-    currentSession = session;
-    const isCurrent = () => currentSession === session;
+    currentSession?.abort();
+    currentSession = new AbortController();
+    const { signal } = currentSession;
+    const isCurrent = () => active(ctx, signal);
     let phase: "checking" | "keyRequired" | "done" = "checking";
     let hasSavedKey = false;
     let latestVersion: string | undefined;
@@ -503,20 +550,30 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
       hasSavedKey = saved;
       refreshUpdateNotice();
     });
-    const keyRequired = () => {
+    ctx.ui.setWorkingMessage(messages.setup.checking);
+    const ready = await probe(ctx, signal);
+    if (!isCurrent()) return;
+    if (!ready) {
       phase = "keyRequired";
       refreshUpdateNotice();
-    };
-    if (await setupModel(ctx, keyRequired)) {
-      phase = "done";
-      refreshUpdateNotice();
-      keyStatusDisplay = installKeyStatusDisplay(ctx);
-      renderStatus(ctx);
-      ctx.ui.setWorkingMessage(messages.ui.thinking);
+      ctx.ui.setWorkingMessage(messages.setup.needKey);
+      const entered = await enterKey(ctx, false, activate(ctx), signal);
+      if (!isCurrent()) return;
+      if (!entered) {
+        ctx.ui.notify(messages.setup.cancelled, "warning");
+        ctx.shutdown();
+        return;
+      }
     }
+    phase = "done";
+    refreshUpdateNotice();
+    keyStatusDisplay = installKeyStatusDisplay(ctx);
+    renderStatus(ctx);
+    ctx.ui.setWorkingMessage(messages.ui.thinking);
   });
 
   pi.on("session_shutdown", () => {
+    currentSession?.abort();
     currentSession = undefined;
     keyStatusDisplay?.dispose();
     keyStatusDisplay = undefined;
@@ -524,6 +581,7 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
 
   pi.on("turn_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    turnGeneration = keyGeneration;
     showStatus(ctx, "accent", messages.ui.workingIcon, messages.ui.thinking);
     ctx.ui.setWorkingMessage(messages.ui.thinking);
   });
@@ -541,8 +599,21 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
     ctx.ui.setWorkingMessage(messages.ui.thinking);
   });
 
-  pi.on("turn_end", (_event, ctx) => {
+  pi.on("turn_end", ({ message }, ctx) => {
     if (ctx.mode !== "tui") return;
+    if (message?.role === "assistant") {
+      if (message.stopReason === "length") ctx.ui.notify(messages.setup.truncated, "warning");
+      // 交換前に送った依頼のエラーで、新しいキーの案内を上書きしない。
+      if (turnGeneration === keyGeneration && message.stopReason === "error") {
+        const hint = insufficient(message.errorMessage) ? messages.setup.insufficient
+          : /^401\b/.test(message.errorMessage ?? "") ? messages.setup.unauthorized : undefined;
+        if (hint) {
+          ctx.ui.setWidget("sakunyan-key-help", [hint], { placement: "aboveEditor" });
+        }
+      } else if (message.stopReason === "stop" || message.stopReason === "toolUse") {
+        ctx.ui.setWidget("sakunyan-key-help", undefined);
+      }
+    }
     keyStatusDisplay?.refresh();
     showStatus(ctx, "success", messages.ui.idleIcon, messages.ui.waiting);
     ctx.ui.setWorkingMessage(messages.ui.thinking);
