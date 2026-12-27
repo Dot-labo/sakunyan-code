@@ -71,6 +71,7 @@ export const messages = {
     insufficient: "🔑 APIキーの残りが足りないみたい。/key と入力すると、新しいキーに替えられるよ。",
     unauthorized: "🔑 このAPIキーは使えないみたい。/key と入力すると、新しいキーに替えられるよ。",
     truncated: "返事が長くなりすぎて途中で止まったよ。「続けて」と入力してね。",
+    insufficientKey: "このAPIキーは残りが足りないみたい。別のキーを入力してね。",
     invalidKey: "APIキーで接続できなかったみたい。キーを確認して、もう一度入力してね。",
     cancelled: "APIキーの設定をキャンセルしました。",
   },

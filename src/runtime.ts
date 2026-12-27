@@ -8,7 +8,7 @@ import {
   runPrintMode, runRpcMode, SessionManager, SettingsManager, VERSION,
   type Args, type CreateAgentSessionRuntimeFactory, type PrintModeOptions, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { configureCompaction, conversationExtension, limitExitSummary, limitReplies, replyLimit } from "./conversation.js";
+import { configureCompaction, conversationExtension, limitReplies, replyLimit } from "./conversation.js";
 import { sakunyanExtension } from "./extension.js";
 import { createGlobalSettings } from "./global-settings.js";
 import { MODEL_ID, MODEL_PROVIDER } from "./model-config.js";
@@ -36,6 +36,9 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
         noThemes: true, noContextFiles: true, systemPrompt: "", appendSystemPrompt: [],
         additionalExtensionPaths: [PI_MEMORY_PACKAGE_DIR],
         extensionFactories: [
+          { name: "conversation", factory: conversationExtension, hidden: true },
+          { name: "project-policy", factory: projectPolicyExtension, hidden: true },
+          // 接続確認中の /new で、後続の session_start が古い ctx を使わないよう最後にする。
           {
             name: "sakunyan", hidden: true,
             factory: pi => sakunyanExtension(pi, checkPreviousSession, async key => {
@@ -43,18 +46,14 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
               activeKey = key;
             }),
           },
-          { name: "conversation", factory: conversationExtension, hidden: true },
-          { name: "project-policy", factory: projectPolicyExtension, hidden: true },
         ],
       },
     });
+    // pi-memory 0.4.2 announces qmd from session_start even when its search
+    // tools are inactive. Scope the filter to that extension and event only;
+    // keep its snapshot initialization and all unrelated notifications intact.
     for (const extension of services.resourceLoader.getExtensions().extensions) {
       if (dirname(extension.path) !== PI_MEMORY_PACKAGE_DIR) continue;
-      const shutdown = extension.handlers.get("session_shutdown") ?? [];
-      extension.handlers.set("session_shutdown", shutdown.map(handler => async (event, context) =>
-        limitExitSummary((context as ExtensionContext).model, async () => handler(event, context))));
-      // pi-memory 0.4.2 announces qmd even when its search tools are inactive.
-      // Keep snapshot initialization and all unrelated notifications intact.
       const handlers = extension.handlers.get("session_start") ?? [];
       extension.handlers.set("session_start", handlers.map(handler => async (event, context) => {
         const ctx = context as ExtensionContext;

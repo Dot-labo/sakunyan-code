@@ -7,7 +7,7 @@ async function run(scenario) {
   const { default: assert } = await import("node:assert/strict");
   const { ExtensionRunner, createExtensionRuntime } = await import("@earendil-works/pi-coding-agent");
   const { sakunyanExtension } = await import("../../dist/extension.js");
-  assert.ok(["active", "shutdown", "new-session", "reload", "turn-end", "timer-shutdown", "pending-auth", "invalidate-only"].includes(scenario));
+  assert.ok(["startup-new", "active", "shutdown", "new-session", "reload", "turn-end", "timer-shutdown", "pending-auth", "invalidate-only"].includes(scenario));
 
   // Keep real Node timer handles (including unref), but fire the 60s callback manually.
   const nativeSetInterval = globalThis.setInterval;
@@ -111,6 +111,21 @@ async function run(scenario) {
 
   const originalRegistration = register();
   const old = runnerFor(originalRegistration);
+  if (scenario === "startup-new") {
+    modelRegistry.complete = () => { entered.resolve(); return pending.promise; };
+    const startup = old.runner.emit({ type: "session_start", reason: "startup" });
+    await entered.promise;
+    await old.runner.emit({ type: "session_shutdown", reason: "new" });
+    old.runner.invalidate();
+    const writes = old.widgets.length;
+    await new Promise(resolve => setTimeout(resolve, 160)); // 120ms の表示更新をまたぐ
+    pending.resolve({ stopReason: "stop" });
+    await startup;
+    assert.equal(old.widgets.length, writes);
+    assert.equal(keyRequests, 0);
+    trace("completed");
+    return;
+  }
   await old.runner.emit({ type: "session_start", reason: "startup" });
 
   if (scenario === "pending-auth") {

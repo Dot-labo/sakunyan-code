@@ -408,7 +408,7 @@ test("APIキー入力後に接続確認を再試行し、入力値を隠す", as
         component.handleInput("teacher-secret");
         assert.doesNotMatch(component.render(80).join("\n"), /teacher-secret/);
         assert.doesNotMatch(component.render(40).at(-1), /teacher-secret/);
-        component.handleInput("\n");
+        await component.handleInput("\r");
         return "teacher-secret";
       },
     },
@@ -636,8 +636,12 @@ test("インターネットにつながらないときは、APIキーではな�
         },
         setWorkingMessage() {},
         notify: (text) => notices.push(text),
-        // 生徒がEscで終了する。
-        custom: async () => undefined,
+        custom: async factory => {
+          const input = factory({}, theme, {}, () => {});
+          input.handleInput("mock-offline");
+          await input.handleInput("\r");
+          input.handleInput("\x1b");
+        },
       },
       shutdown() {
         shutdowns += 1;
