@@ -350,7 +350,7 @@ test("アドバイスモードの定義は変わらず、大阪弁モードは�
   assert.match(screens[1], /  アドバイスモード\n→ チューターモード/);
 });
 
-test("APIキー入力後に接続確認を再試行し、入力値を表示する", async () => {
+test("APIキー入力後に接続確認を再試行し、入力値を隠す", async () => {
   const authDirectory = mkdtempSync(join(tmpdir(), "sakunyan-flow-"));
   const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = authDirectory;
@@ -406,8 +406,8 @@ test("APIキー入力後に接続確認を再試行し、入力値を表示す�
         assert.match(component.render(80).at(-1), /APIキーを貼り付け（Enterで確定・Escで終了）👉/);
         assert.match(component.render(40).at(-1), /Enter:確定 Esc:終了 👉/);
         component.handleInput("teacher-secret");
-        assert.match(component.render(80).join("\n"), /teacher-secret/);
-        assert.match(component.render(40).at(-1), /teacher-secret/);
+        assert.doesNotMatch(component.render(80).join("\n"), /teacher-secret/);
+        assert.doesNotMatch(component.render(40).at(-1), /teacher-secret/);
         component.handleInput("\n");
         return "teacher-secret";
       },

@@ -8,7 +8,7 @@ import {
   runPrintMode, runRpcMode, SessionManager, SettingsManager, VERSION,
   type Args, type CreateAgentSessionRuntimeFactory, type PrintModeOptions, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { configureCompaction, conversationExtension } from "./conversation.js";
+import { configureCompaction, conversationExtension, limitExitSummary, limitReplies, replyLimit } from "./conversation.js";
 import { sakunyanExtension } from "./extension.js";
 import { createGlobalSettings } from "./global-settings.js";
 import { MODEL_ID, MODEL_PROVIDER } from "./model-config.js";
@@ -23,6 +23,7 @@ const PI_MEMORY_PACKAGE_DIR = dirname(createRequire(import.meta.url).resolve("pi
 export async function createSakunyanRuntime(args: Args, sessionManager: SessionManager) {
   const checkPreviousSession = !args.noSession && !args.continue && !args.session && !args.fork;
   const agentDir = getAgentDir();
+  let activeKey = args.apiKey;
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     // Resource discovery uses an empty, permanently untrusted settings backend.
     // UI settings use a separate global-only backend: no trust decision exists.
@@ -35,17 +36,25 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
         noThemes: true, noContextFiles: true, systemPrompt: "", appendSystemPrompt: [],
         additionalExtensionPaths: [PI_MEMORY_PACKAGE_DIR],
         extensionFactories: [
-          { name: "sakunyan", factory: pi => sakunyanExtension(pi, checkPreviousSession), hidden: true },
+          {
+            name: "sakunyan", hidden: true,
+            factory: pi => sakunyanExtension(pi, checkPreviousSession, async key => {
+              await services.modelRuntime.setRuntimeApiKey(MODEL_PROVIDER, key);
+              activeKey = key;
+            }),
+          },
           { name: "conversation", factory: conversationExtension, hidden: true },
           { name: "project-policy", factory: projectPolicyExtension, hidden: true },
         ],
       },
     });
-    // pi-memory 0.4.2 announces qmd from session_start even when its search
-    // tools are inactive. Scope the filter to that extension and event only;
-    // keep its snapshot initialization and all unrelated notifications intact.
     for (const extension of services.resourceLoader.getExtensions().extensions) {
       if (dirname(extension.path) !== PI_MEMORY_PACKAGE_DIR) continue;
+      const shutdown = extension.handlers.get("session_shutdown") ?? [];
+      extension.handlers.set("session_shutdown", shutdown.map(handler => async (event, context) =>
+        limitExitSummary((context as ExtensionContext).model, async () => handler(event, context))));
+      // pi-memory 0.4.2 announces qmd even when its search tools are inactive.
+      // Keep snapshot initialization and all unrelated notifications intact.
       const handlers = extension.handlers.get("session_start") ?? [];
       extension.handlers.set("session_start", handlers.map(handler => async (event, context) => {
         const ctx = context as ExtensionContext;
@@ -65,11 +74,13 @@ export async function createSakunyanRuntime(args: Args, sessionManager: SessionM
     services.settingsManager = settingsManager;
     const model = resolveCliModel({ cliProvider: MODEL_PROVIDER, cliModel: MODEL_ID, modelRuntime: services.modelRuntime });
     if (model.error) throw new Error(model.error);
-    if (args.apiKey) await services.modelRuntime.setRuntimeApiKey(MODEL_PROVIDER, args.apiKey);
+    limitReplies(services.modelRuntime);
+    if (activeKey) await services.modelRuntime.setRuntimeApiKey(MODEL_PROVIDER, activeKey);
     const created = await createAgentSessionFromServices({
       services, sessionManager,
       ...(sessionStartEvent ? { sessionStartEvent } : {}),
-      ...(model.model ? { model: model.model } : {}),
+      // pi はモデル上限より短い length を容量不足とみなし、要約して再送する。
+      ...(model.model ? { model: { ...model.model, maxTokens: replyLimit(model.model) } } : {}),
       ...(args.thinking ? { thinkingLevel: args.thinking } : {}),
       tools: [...getDefaultMode().tools],
     });

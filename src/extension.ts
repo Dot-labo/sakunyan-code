@@ -59,7 +59,7 @@ async function showProbeFailure(ctx: ExtensionContext): Promise<void> {
   );
 }
 
-async function canUseModel(ctx: ExtensionContext): Promise<boolean> {
+async function canUseModel(ctx: ExtensionContext, apiKey?: string): Promise<boolean> {
   const model = ctx.modelRegistry.find(MODEL_PROVIDER, MODEL_ID);
   if (!model) return false;
 
@@ -75,7 +75,7 @@ async function canUseModel(ctx: ExtensionContext): Promise<boolean> {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const response = await ctx.modelRegistry.complete(model, {
       messages: [{ role: "user", content: [{ type: "text", text: probeMessage }], timestamp: Date.now() }],
-    }, { signal: AbortSignal.timeout(probeTimeoutMs) });
+    }, { ...(apiKey ? { apiKey } : {}), maxTokens: 1024, signal: AbortSignal.timeout(probeTimeoutMs) });
     return response.stopReason !== "error" && response.stopReason !== "aborted";
   } catch {
     return false;
@@ -84,22 +84,24 @@ async function canUseModel(ctx: ExtensionContext): Promise<boolean> {
   }
 }
 
-function requestApiKey(ctx: ExtensionContext): Promise<string | undefined> {
+function requestApiKey(ctx: ExtensionContext, replacing: boolean): Promise<string | undefined> {
   return ctx.ui.custom((_tui, theme, _keybindings, done) => {
     let value = "";
+    const prompt = replacing ? messages.setup.changePrompt : messages.setup.inputPrompt;
+    const compact = replacing ? messages.setup.changePromptCompact : messages.setup.inputPromptCompact;
 
     return {
       render: (width: number) => [
         // 取り方のURLが切れないように、幅に合わせて折り返す。
         ...messages.setup.keySources.flatMap((line) => wrapTextWithAnsi(theme.fg("text", line), Math.max(1, width))
           .map((wrapped) => truncateToWidth(wrapped, width, ""))),
-        truncateToWidth(theme.fg("accent", `${width < 60 ? messages.setup.inputPromptCompact : messages.setup.inputPrompt} ${value}`), width, ""),
+        truncateToWidth(theme.fg("accent", `${width < 60 ? compact : prompt} ${"•".repeat(value.length)}`), width, ""),
       ],
       handleInput(data: string) {
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
           done(undefined);
         } else if (matchesKey(data, "enter")) {
-          done(value || undefined);
+          if (value.trim()) done(value.trim());
         } else if (matchesKey(data, "backspace")) {
           value = value.slice(0, -1);
         } else if (data.startsWith("\u001b[200~") && data.endsWith("\u001b[201~")) {
@@ -172,44 +174,43 @@ export function saveApiKey(apiKey: string, authPath = join(getAgentDir(), "auth.
   }
 }
 
-async function setupModel(ctx: ExtensionContext, onKeyRequired: () => void = () => {}): Promise<boolean> {
-  ctx.ui.setWorkingMessage(messages.setup.checking);
-  if (await canUseModel(ctx)) {
-    showSetupMessage(ctx, messages.setup.checkingOk, "success");
+type ActivateKey = (key: string) => Promise<void>;
+
+async function enterKey(ctx: ExtensionContext, replacing: boolean, activate: ActivateKey): Promise<boolean> {
+  while (true) {
+    const apiKey = await requestApiKey(ctx, replacing);
+    if (!apiKey) return false;
+
+    // 候補はこの1回の確認だけに使う。確認中も会話の認証情報は変更しない。
+    if (!await canUseModel(ctx, apiKey)) {
+      const server = ctx.modelRegistry.find(MODEL_PROVIDER, MODEL_ID)?.baseUrl;
+      const reason = await canReachServer(server) ? messages.setup.invalidKey : messages.setup.networkUnreachable;
+      showSetupMessage(ctx, reason, "warning");
+      continue;
+    }
+    if (!saveApiKey(apiKey)) {
+      showSetupMessage(ctx, messages.setup.saveFailed, "error");
+      continue;
+    }
+    await activate(apiKey);
     return true;
   }
+}
 
-  onKeyRequired();
-  await showProbeFailure(ctx);
-  ctx.ui.setWorkingMessage(messages.setup.needKey);
-
-  while (true) {
-    const apiKey = await requestApiKey(ctx);
-    if (!apiKey) {
+async function setupModel(ctx: ExtensionContext, onKeyRequired: () => void, activate: ActivateKey): Promise<boolean> {
+  ctx.ui.setWorkingMessage(messages.setup.checking);
+  if (!await canUseModel(ctx)) {
+    onKeyRequired();
+    await showProbeFailure(ctx);
+    ctx.ui.setWorkingMessage(messages.setup.needKey);
+    if (!await enterKey(ctx, false, activate)) {
       ctx.ui.notify(messages.setup.cancelled, "warning");
       ctx.shutdown();
       return false;
     }
-
-    if (!saveApiKey(apiKey)) {
-      ctx.ui.notify("APIキーを保存できなかったため、もう一度入力してね。", "error");
-      continue;
-    }
-    ctx.modelRegistry.registerProvider(MODEL_PROVIDER, { apiKey });
-    try {
-      await ctx.modelRegistry.refresh({ allowNetwork: false, providers: [MODEL_PROVIDER] });
-    } catch {
-      // 再確認で接続エラーとして扱う。
-    }
-    ctx.ui.setWorkingMessage(messages.setup.retrying);
-    if (await canUseModel(ctx)) {
-      showSetupMessage(ctx, messages.setup.checkingOk, "success");
-      return true;
-    }
-    await showProbeFailure(ctx);
-    ctx.ui.setWorkingMessage(messages.setup.invalidKey);
-    ctx.ui.notify(messages.setup.invalidKey, "warning");
   }
+  showSetupMessage(ctx, messages.setup.checkingOk, "success");
+  return true;
 }
 
 export function formatExpiryValue(status: ExpiryStatus): string {
@@ -386,7 +387,7 @@ async function previousSessionTime(ctx: ExtensionContext): Promise<Date | undefi
   return sessions.find(session => session.id !== currentId)?.modified;
 }
 
-export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false): void {
+export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false, activateKey?: ActivateKey): void {
   let currentMode = getDefaultMode();
   // ctxはイベントごとに別オブジェクトなので、表示の寿命は拡張のセッションで管理する。
   let keyStatusDisplay: KeyStatusDisplay | undefined;
@@ -415,6 +416,33 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
     activity = { color, icon, text };
     renderStatus(ctx);
   };
+
+  const activate = (ctx: ExtensionContext): ActivateKey => activateKey ?? (async apiKey => {
+    ctx.modelRegistry.registerProvider(MODEL_PROVIDER, { apiKey });
+    await ctx.modelRegistry.refresh({ allowNetwork: false, providers: [MODEL_PROVIDER] });
+  });
+
+  let replacing = false;
+  let keyGeneration = 0;
+  let turnGeneration = 0;
+  pi.registerCommand("key", {
+    description: messages.setup.changeKey,
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui" || replacing) return;
+      replacing = true;
+      keyStatusDisplay?.dispose();
+      try {
+        if (await enterKey(ctx, true, activate(ctx))) {
+          keyGeneration++;
+          ctx.ui.setWidget("sakunyan-key-help", undefined);
+          ctx.ui.notify(messages.setup.changed, "info");
+        }
+      } finally {
+        replacing = false;
+        keyStatusDisplay = installKeyStatusDisplay(ctx);
+      }
+    },
+  });
 
   pi.registerCommand("mode", {
     description: "応答モードを切り替える",
@@ -507,7 +535,7 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
       phase = "keyRequired";
       refreshUpdateNotice();
     };
-    if (await setupModel(ctx, keyRequired)) {
+    if (await setupModel(ctx, keyRequired, activate(ctx))) {
       phase = "done";
       refreshUpdateNotice();
       keyStatusDisplay = installKeyStatusDisplay(ctx);
@@ -524,6 +552,7 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
 
   pi.on("turn_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    turnGeneration = keyGeneration;
     showStatus(ctx, "accent", messages.ui.workingIcon, messages.ui.thinking);
     ctx.ui.setWorkingMessage(messages.ui.thinking);
   });
@@ -541,8 +570,21 @@ export function sakunyanExtension(pi: ExtensionAPI, checkPreviousSession = false
     ctx.ui.setWorkingMessage(messages.ui.thinking);
   });
 
-  pi.on("turn_end", (_event, ctx) => {
+  pi.on("turn_end", ({ message }, ctx) => {
     if (ctx.mode !== "tui") return;
+    if (message?.role === "assistant") {
+      if (message.stopReason === "length") ctx.ui.notify(messages.setup.truncated, "warning");
+      // 交換前に送った依頼のエラーで、新しいキーの案内を上書きしない。
+      if (turnGeneration === keyGeneration && message.stopReason === "error") {
+        const status = message.errorMessage?.match(/^40[12]\b/)?.[0];
+        if (status) {
+          const hint = status === "402" ? messages.setup.insufficient : messages.setup.unauthorized;
+          ctx.ui.setWidget("sakunyan-key-help", [hint], { placement: "aboveEditor" });
+        }
+      } else if (message.stopReason === "stop" || message.stopReason === "toolUse") {
+        ctx.ui.setWidget("sakunyan-key-help", undefined);
+      }
+    }
     keyStatusDisplay?.refresh();
     showStatus(ctx, "success", messages.ui.idleIcon, messages.ui.waiting);
     ctx.ui.setWorkingMessage(messages.ui.thinking);

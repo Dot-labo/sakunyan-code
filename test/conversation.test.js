@@ -87,10 +87,18 @@ test("runtime sends only current tool reasoning and limits summary requests", as
     assert.match(JSON.stringify(requests[2].messages), /tool-thought/);
     assert.equal(requests[2].messages.at(-1).role, "tool");
     const maxTokens = body => body.max_tokens ?? body.max_completion_tokens;
-    assert.equal(maxTokens(requests[0]), session.model.maxTokens);
+    for (const request of requests.slice(0, 3)) assert.equal(request.max_completion_tokens, 32768);
     assert.equal(requests.length, 5); // 通常の3回と、履歴・分割したターンの要約各1回
     for (const request of requests.slice(3)) assert.ok(maxTokens(request) <= 16384);
     assert.ok(manager.getBranch().some(entry => entry.type === "compaction"));
+
+    // 配信カタログでモデルの上限が変わっても、送信ごとに小さい方を使う。
+    for (const maxTokens of [8192, 500000]) {
+      await runtime.services.modelRuntime.completeSimple({ ...session.model, maxTokens }, {
+        messages: [{ role: "user", content: "check", timestamp: Date.now() }],
+      });
+      assert.equal(requests.at(-1).max_completion_tokens, Math.min(32768, maxTokens));
+    }
   } finally {
     await runtime.dispose();
   }
